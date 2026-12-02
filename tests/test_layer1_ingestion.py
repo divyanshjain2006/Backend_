@@ -283,3 +283,45 @@ def test_modis_l2_array_extraction_and_optional_pyhdf(tmp_path: Path) -> None:
         dummy_hdf.write_bytes(b"not-a-real-hdf")
         with pytest.raises(RuntimeError, match="pyhdf"):
             ModisL2HdfAdapter().parse_file(dummy_hdf)
+
+
+def test_init_db_creates_all_8_tables_and_firms_validation(
+    api_client: TestClient, tmp_path: Path
+) -> None:
+    from sqlalchemy import inspect
+    from app.core.database import init_db
+
+    fresh_engine = create_db_engine(f"sqlite:///{tmp_path / 'fresh.db'}")
+    init_db(target_engine=fresh_engine)
+    tables = set(inspect(fresh_engine).get_table_names())
+    fresh_engine.dispose()
+
+    expected_tables = {
+        "raw_assets",
+        "fire_observations",
+        "qc_results",
+        "processing_runs",
+        "grid_calendar_cells",
+        "observation_opportunities",
+        "candidate_associations",
+        "measurement_results",
+    }
+    assert expected_tables.issubset(tables)
+
+    # Invalid sensor -> 422
+    bad_sensor_resp = api_client.post(
+        "/api/v1/ingestion/firms-csv",
+        data={"sensor": "LANDSAT"},
+        files={"file": ("test.csv", b"latitude,longitude\n26.9,75.8\n", "text/csv")},
+    )
+    assert bad_sensor_resp.status_code == 422
+    assert "Invalid sensor" in bad_sensor_resp.json()["detail"]["message"]
+
+    # Missing required CSV columns (acq_date/acq_time) -> 422 instead of 500
+    missing_col_resp = api_client.post(
+        "/api/v1/ingestion/firms-csv",
+        data={"sensor": ""},
+        files={"file": ("missing.csv", b"latitude,longitude\n26.9,75.8\n", "text/csv")},
+    )
+    assert missing_col_resp.status_code == 422
+    assert "Missing required column" in missing_col_resp.json()["detail"]["message"]

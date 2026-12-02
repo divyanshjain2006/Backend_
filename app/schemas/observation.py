@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any
+from datetime import date, datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -115,3 +115,36 @@ class IngestionResponse(BaseModel):
     asset: RawAssetRead
     observations_ingested: int
     caveat_counts: dict[str, int]
+
+
+class FetchNasaRequest(BaseModel):
+    """Request payload for live NASA FIRMS or LAADS/CMR data acquisition."""
+
+    source_type: Literal["FIRMS_CSV", "LAADS_L2_GRANULE"]
+    products: list[str] | None = None
+    min_lat: float = Field(ge=-90.0, le=90.0)
+    max_lat: float = Field(ge=-90.0, le=90.0)
+    min_lon: float = Field(ge=-180.0, le=180.0)
+    max_lon: float = Field(ge=-180.0, le=180.0)
+    start_date: date
+    days: int = Field(default=1, ge=1, le=10)
+
+
+class FetchedAssetSummary(BaseModel):
+    """Provenance summary for a single fetched NASA product or granule."""
+
+    product: str
+    status: str
+    asset_id: str | None = None
+    sha256: str | None = None
+    original_filename: str
+    observations_ingested: int
+    message: str | None = None
+
+
+class FetchNasaResponse(BaseModel):
+    """Response summary for POST /api/v1/ingest/fetch-nasa."""
+
+    source_type: str
+    total_observations_ingested: int
+    assets: list[FetchedAssetSummary]

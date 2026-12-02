@@ -10,14 +10,30 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.models.domain import FireObservation, RawAsset
-from app.schemas.observation import FireObservationRead, IngestionResponse, RawAssetRead
+from app.schemas.observation import (
+    FetchedAssetSummary,
+    FetchNasaRequest,
+    FetchNasaResponse,
+    FireObservationRead,
+    IngestionResponse,
+    RawAssetRead,
+)
 from app.services.adapters.base import BaseIngestionAdapter
 from app.services.adapters.firms_csv import FirmsCsvAdapter
 from app.services.adapters.modis_l2_hdf import ModisL2HdfAdapter
 from app.services.adapters.viirs_l2_nc import ViirsL2NetCdfAdapter
+from app.services.nasa_fetcher import (
+    DEFAULT_FIRMS_PRODUCTS,
+    DEFAULT_LAADS_PRODUCTS,
+    MissingCredentialsError,
+    NasaUpstreamError,
+    fetch_firms_csv_products,
+    fetch_laads_l2_granules,
+)
 from app.services.preservation import DuplicateAssetError
 
 router = APIRouter(prefix="/api/v1/ingestion", tags=["Ingestion & Provenance"])
+ingest_router = APIRouter(prefix="/api/v1/ingest", tags=["Ingestion & Provenance"])
 
 
 def _run_upload_ingestion(
@@ -53,13 +69,26 @@ def _run_upload_ingestion(
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail=str(exc),
+            detail={"message": str(exc)},
+        ) from exc
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": f"Missing required column or field in uploaded file: {exc}"},
         ) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
+            detail={"message": str(exc)},
         ) from exc
+    except Exception as exc:
+        # Catch malformed CSV/parser errors (e.g. pandas EmptyDataError / ParserError)
+        if exc.__class__.__name__ in {"EmptyDataError", "ParserError", "UnicodeDecodeError"}:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"message": f"Malformed input file: {exc}"},
+            ) from exc
+        raise
     finally:
         if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
@@ -90,14 +119,25 @@ def ingest_firms_csv(
     db: Session = Depends(get_db),
 ) -> IngestionResponse:
     """Ingest a NASA FIRMS CSV active-fire file with SHA-256 provenance."""
+    norm_sensor = sensor.strip().upper() if sensor and sensor.strip() else None
+    if norm_sensor is not None and norm_sensor not in {"MODIS", "VIIRS"}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "message": f"Invalid sensor '{sensor}'. Expected 'MODIS', 'VIIRS', or blank for auto-inference."
+            },
+        )
+    norm_platform = platform.strip() if platform and platform.strip() else None
+    norm_product = product_name.strip() if product_name and product_name.strip() else None
+
     return _run_upload_ingestion(
         adapter=FirmsCsvAdapter(),
         db=db,
         upload=file,
         suffix=".csv",
-        sensor=sensor,
-        platform=platform,
-        product_name=product_name,
+        sensor=norm_sensor,
+        platform=norm_platform,
+        product_name=norm_product,
     )
 
 
@@ -196,3 +236,70 @@ def list_observations(
         stmt = stmt.where(FireObservation.platform == platform)
     rows = db.scalars(stmt).all()
     return [FireObservationRead.model_validate(r) for r in rows]
+
+
+@ingest_router.post(
+    "/fetch-nasa",
+    response_model=FetchNasaResponse,
+    status_code=status.HTTP_200_OK,
+)
+def fetch_nasa_observations(
+    payload: FetchNasaRequest,
+    db: Session = Depends(get_db),
+) -> FetchNasaResponse:
+    """Fetch live NASA FIRMS CSVs or LAADS/CMR L2 granules and ingest with full provenance."""
+    if payload.min_lat >= payload.max_lat or payload.min_lon >= payload.max_lon:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid bounding box: min_lat < max_lat and min_lon < max_lon required.",
+        )
+
+    try:
+        if payload.source_type == "FIRMS_CSV":
+            products = payload.products or DEFAULT_FIRMS_PRODUCTS
+            results = fetch_firms_csv_products(
+                db=db,
+                products=products,
+                min_lat=payload.min_lat,
+                max_lat=payload.max_lat,
+                min_lon=payload.min_lon,
+                max_lon=payload.max_lon,
+                start_date=payload.start_date,
+                days=payload.days,
+            )
+        else:
+            products = payload.products or DEFAULT_LAADS_PRODUCTS
+            results = fetch_laads_l2_granules(
+                db=db,
+                products=products,
+                min_lat=payload.min_lat,
+                max_lat=payload.max_lat,
+                min_lon=payload.min_lon,
+                max_lon=payload.max_lon,
+                start_date=payload.start_date,
+                days=payload.days,
+            )
+    except MissingCredentialsError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except NasaUpstreamError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(exc)) from exc
+
+    summaries = [
+        FetchedAssetSummary(
+            product=r.product,
+            status=r.status,
+            asset_id=r.asset_id,
+            sha256=r.sha256,
+            original_filename=r.original_filename,
+            observations_ingested=r.observations_ingested,
+            message=r.message,
+        )
+        for r in results
+    ]
+    return FetchNasaResponse(
+        source_type=payload.source_type,
+        total_observations_ingested=sum(s.observations_ingested for s in summaries),
+        assets=summaries,
+    )

@@ -1,4 +1,6 @@
 from pathlib import Path
+from typing import Optional
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Repository root (Backend_/)
@@ -25,6 +27,10 @@ class Settings(BaseSettings):
         "http://localhost:3000",
     ]
     CORS_ORIGIN_REGEX: str = r"^https://.*\.app\.github\.dev$|^http://localhost:(5173|3000)$"
+
+    # Optional NASA data acquisition credentials (never expose in API responses or manifests)
+    FIRMS_MAP_KEY: Optional[str] = None
+    EARTHDATA_TOKEN: Optional[str] = None
 
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),

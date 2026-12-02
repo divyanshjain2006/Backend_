@@ -1,16 +1,13 @@
 from __future__ import annotations
-
 from contextlib import asynccontextmanager
 from typing import Any
-
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-
 from app.api.routes_analytics import router as analytics_router
 from app.api.routes_calendar import router as calendar_router
-from app.api.routes_ingestion import router as ingestion_router
+from app.api.routes_ingestion import ingest_router, router as ingestion_router
 from app.api.routes_swath import router as swath_router
 from app.core.config import settings
 from app.core.database import get_db, init_db
@@ -54,6 +51,7 @@ app.add_middleware(
 )
 
 app.include_router(ingestion_router)
+app.include_router(ingest_router)
 app.include_router(calendar_router)
 app.include_router(swath_router)
 app.include_router(analytics_router)
