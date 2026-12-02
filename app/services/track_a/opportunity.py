@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date, datetime, time, timezone
+from datetime import UTC, date, datetime, time
 from pathlib import Path
-from typing import Any
 
 import netCDF4 as nc
 import numpy as np
@@ -69,9 +68,12 @@ def _extract_nc_swath_arrays(
         container = ds
         if "swath" in ds.groups:
             container = ds.groups["swath"]
-        elif "latitude" not in ds.variables and "FP_latitude" not in ds.variables:
-            if "fire_pixels" in ds.groups:
-                container = ds.groups["fire_pixels"]
+        elif (
+            "latitude" not in ds.variables
+            and "FP_latitude" not in ds.variables
+            and "fire_pixels" in ds.groups
+        ):
+            container = ds.groups["fire_pixels"]
 
         lats = None
         for name in ("latitude", "lat", "Latitude", "FP_latitude"):
@@ -96,7 +98,7 @@ def _extract_nc_swath_arrays(
         if start_date:
             granule_date = date.fromisoformat(str(start_date))
         else:
-            granule_date = datetime.now(timezone.utc).date()
+            granule_date = datetime.now(UTC).date()
 
         return lats.ravel(), lons.ravel(), mask.ravel(), granule_date
 
@@ -194,8 +196,8 @@ def evaluate_observation_opportunities(
         opportunities: list[ObservationOpportunity] = []
         state_counts: Counter[str] = Counter({s: 0 for s in OPPORTUNITY_STATES})
 
-        dt_start = datetime.combine(start_date, time.min, tzinfo=timezone.utc)
-        dt_end = datetime.combine(end_date, time.max, tzinfo=timezone.utc)
+        dt_start = datetime.combine(start_date, time.min, tzinfo=UTC)
+        dt_end = datetime.combine(end_date, time.max, tzinfo=UTC)
 
         for asset in assets:
             obs_in_asset = list(
@@ -256,7 +258,7 @@ def evaluate_observation_opportunities(
                     continue
 
                 swath_hull = MultiPoint(
-                    list(zip(s_lons.tolist(), s_lats.tolist()))
+                    list(zip(s_lons.tolist(), s_lats.tolist(), strict=False))
                 ).convex_hull.buffer(resolution_deg * 0.1)
 
                 for cell in grid_cells:
@@ -299,7 +301,7 @@ def evaluate_observation_opportunities(
 
         db.add_all(opportunities)
         run.status = "COMPLETED"
-        run.completed_at = datetime.now(timezone.utc)
+        run.completed_at = datetime.now(UTC)
         run.diagnostics_json = {
             "opportunities_evaluated": len(opportunities),
             "state_counts": dict(state_counts),
@@ -310,6 +312,6 @@ def evaluate_observation_opportunities(
 
     except Exception:
         run.status = "FAILED"
-        run.completed_at = datetime.now(timezone.utc)
+        run.completed_at = datetime.now(UTC)
         db.commit()
         raise

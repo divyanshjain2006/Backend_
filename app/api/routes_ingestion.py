@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+import logging
 import shutil
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -31,6 +41,8 @@ from app.services.nasa_fetcher import (
     fetch_laads_l2_granules,
 )
 from app.services.preservation import DuplicateAssetError
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/ingestion", tags=["Ingestion & Provenance"])
 ingest_router = APIRouter(prefix="/api/v1/ingest", tags=["Ingestion & Provenance"])
@@ -88,7 +100,11 @@ def _run_upload_ingestion(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail={"message": f"Malformed input file: {exc}"},
             ) from exc
-        raise
+        logger.exception("Unhandled error during file upload ingestion")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"message": str(exc), "type": exc.__class__.__name__},
+        ) from exc
     finally:
         if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink(missing_ok=True)

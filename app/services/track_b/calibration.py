@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
-from typing import Iterable
 
 import numpy as np
 
@@ -83,9 +83,7 @@ def is_observation_invalid_qc(obs: FireObservation) -> bool:
     """Return True if an observation is marked INVALID in QCResult or extra_attributes."""
     if obs.qc_result is not None and obs.qc_result.qc_status.upper() == "INVALID":
         return True
-    if obs.extra_attributes and str(obs.extra_attributes.get("qc_status", "")).upper() == "INVALID":
-        return True
-    return False
+    return bool(obs.extra_attributes and str(obs.extra_attributes.get("qc_status", "")).upper() == "INVALID")
 
 
 def filter_calibration_observations(
@@ -194,10 +192,7 @@ def fit_empirical_bayes_calibration(
 
     sigma2 = float(np.mean(within_vars)) if within_vars else max(mu0 * 0.25, 0.05)
 
-    if tau2 > 1e-6:
-        kappa = float(np.clip(sigma2 / tau2, 1.0, 50.0))
-    else:
-        kappa = 5.0  # Safe fallback when between-cell variance is small
+    kappa = float(np.clip(sigma2 / tau2, 1.0, 50.0)) if tau2 > 1e-6 else 5.0
 
     # Day-level block bootstrap (resampling entire date_utc blocks)
     rng = np.random.default_rng(random_seed)

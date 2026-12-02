@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -76,13 +76,14 @@ def _infer_sensor(row: pd.Series, fallback: str | None = None) -> str:
 def _parse_acq_datetime(acq_date: Any, acq_time: Any) -> datetime:
     date_str = str(acq_date).strip()
     time_raw = str(acq_time).strip()
-    # FIRMS acq_time can be integer-like (e.g., 45 -> "0045", 1330 -> "1330")
-    if time_raw.isdigit():
-        time_str = time_raw.zfill(4)
+    # FIRMS acq_time can be integer-like or float-like from pandas (e.g. 45, 815.0 -> "0815")
+    try:
+        numeric_time = int(float(time_raw))
+        time_str = str(numeric_time).zfill(4)
         dt = datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H%M")
-    else:
+    except ValueError:
         dt = datetime.fromisoformat(f"{date_str}T{time_raw}")
-    return dt.replace(tzinfo=timezone.utc)
+    return dt.replace(tzinfo=UTC)
 
 
 class FirmsCsvAdapter(BaseIngestionAdapter):
@@ -95,7 +96,7 @@ class FirmsCsvAdapter(BaseIngestionAdapter):
         file_path: Path,
         **kwargs: Any,
     ) -> tuple[dict[str, Any], list[FireObservationCreate]]:
-        df = pd.read_csv(file_path)
+        df = pd.read_csv(file_path).dropna(how="all")
         fallback_sensor: str | None = kwargs.get("sensor")
         fallback_platform: str | None = kwargs.get("platform")
         product_name: str = str(kwargs.get("product_name") or "FIRMS_CSV")

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import netCDF4 as nc
@@ -18,7 +18,6 @@ from app.services.adapters.modis_l2_hdf import (
     ModisL2HdfAdapter,
     extract_modis_observations_from_arrays,
 )
-from app.services.adapters.viirs_l2_nc import ViirsL2NetCdfAdapter
 from app.services.preservation import DuplicateAssetError, compute_sha256
 from app.services.qc import evaluate_2026_caveats
 
@@ -73,7 +72,7 @@ def test_wkt_geometry_roundtrip_and_bbox_sync(db_session: Session) -> None:
         raw_asset_id=asset.id,
         sensor="MODIS",
         platform="Terra",
-        acq_datetime=datetime(2026, 5, 1, 10, 30, tzinfo=timezone.utc),
+        acq_datetime=datetime(2026, 5, 1, 10, 30, tzinfo=UTC),
         latitude=28.01,
         longitude=77.01,
     )
@@ -97,7 +96,7 @@ def test_qc_2026_physical_caveats() -> None:
     c_terra_2026 = evaluate_2026_caveats(
         sensor="MODIS",
         platform="Terra",
-        acq_datetime=datetime(2026, 3, 1, tzinfo=timezone.utc),
+        acq_datetime=datetime(2026, 3, 1, tzinfo=UTC),
         vza=46.0,
         bt_mir=370.0,
     )
@@ -108,7 +107,7 @@ def test_qc_2026_physical_caveats() -> None:
     c_terra_2022 = evaluate_2026_caveats(
         sensor="MODIS",
         platform="Terra",
-        acq_datetime=datetime(2022, 12, 31, tzinfo=timezone.utc),
+        acq_datetime=datetime(2022, 12, 31, tzinfo=UTC),
         vza=45.0,
         bt_mir=320.0,
     )
@@ -119,14 +118,14 @@ def test_qc_2026_physical_caveats() -> None:
     c_aqua_2025 = evaluate_2026_caveats(
         sensor="MODIS",
         platform="Aqua",
-        acq_datetime=datetime(2025, 1, 15, tzinfo=timezone.utc),
+        acq_datetime=datetime(2025, 1, 15, tzinfo=UTC),
     )
     assert c_aqua_2025.is_drifted_orbit is True
 
     c_aqua_2024 = evaluate_2026_caveats(
         sensor="MODIS",
         platform="Aqua",
-        acq_datetime=datetime(2024, 11, 15, tzinfo=timezone.utc),
+        acq_datetime=datetime(2024, 11, 15, tzinfo=UTC),
     )
     assert c_aqua_2024.is_drifted_orbit is False
 
@@ -134,7 +133,7 @@ def test_qc_2026_physical_caveats() -> None:
     c_viirs_sat = evaluate_2026_caveats(
         sensor="VIIRS",
         platform="NOAA-20",
-        acq_datetime=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        acq_datetime=datetime(2026, 6, 1, tzinfo=UTC),
         vza=30.0,
         bt_mir=367.0,
     )
@@ -262,7 +261,7 @@ def test_modis_l2_array_extraction_and_optional_pyhdf(tmp_path: Path) -> None:
             "FP_QA": np.array([9]),
         },
         platform="Aqua",
-        acq_datetime=datetime(2026, 2, 10, 8, 0, tzinfo=timezone.utc),
+        acq_datetime=datetime(2026, 2, 10, 8, 0, tzinfo=UTC),
         product_name="MYD14",
     )
     assert len(observations) == 1
@@ -289,6 +288,7 @@ def test_init_db_creates_all_8_tables_and_firms_validation(
     api_client: TestClient, tmp_path: Path
 ) -> None:
     from sqlalchemy import inspect
+
     from app.core.database import init_db
 
     fresh_engine = create_db_engine(f"sqlite:///{tmp_path / 'fresh.db'}")
@@ -325,3 +325,17 @@ def test_init_db_creates_all_8_tables_and_firms_validation(
     )
     assert missing_col_resp.status_code == 422
     assert "Missing required column" in missing_col_resp.json()["detail"]["message"]
+
+    # Float acq_time (e.g. 815.0) + blank trailing row -> 201 Created
+    punjab_csv = (
+        "latitude,longitude,brightness,scan,track,acq_date,acq_time,satellite,instrument,confidence,version,bright_t31,frp,daynight\n"
+        "30.9010,75.8573,341.2,1.1,1.0,2025-10-28,815.0,Aqua,MODIS,89,6.1NRT,298.1,44.5,D\n"
+        ",,,,,,,,,,,,,\n"
+    )
+    ok_resp = api_client.post(
+        "/api/v1/ingestion/firms-csv",
+        data={"sensor": ""},
+        files={"file": ("punjab_modis.csv", punjab_csv.encode("utf-8"), "text/csv")},
+    )
+    assert ok_resp.status_code == 201, ok_resp.text
+    assert ok_resp.json()["observations_ingested"] == 1

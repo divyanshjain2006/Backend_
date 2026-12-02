@@ -1,7 +1,7 @@
 from collections.abc import Generator
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, inspect
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import BASE_DIR, settings
@@ -49,15 +49,24 @@ engine = create_db_engine(settings.DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 
+_schema_initialized = False
+
+
 def init_db(target_engine: Engine | None = None) -> None:
     """Create all database tables if they do not exist."""
+    global _schema_initialized
     import app.models.domain  # noqa: F401
 
-    Base.metadata.create_all(bind=target_engine or engine)
+    eng = target_engine or engine
+    Base.metadata.create_all(bind=eng)
+    if target_engine is None:
+        _schema_initialized = True
 
 
 def get_db() -> Generator[Session, None, None]:
     """FastAPI dependency yielding a database session."""
+    if not _schema_initialized and not inspect(engine).has_table("raw_assets"):
+        init_db()
     db = SessionLocal()
     try:
         yield db
